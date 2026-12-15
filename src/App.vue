@@ -11,6 +11,7 @@ const token = ref(localStorage.getItem('starCardsToken') || '')
 const password = ref('')
 const loginError = ref('')
 const loggingIn = ref(false)
+const showPassword = ref(false)
 
 async function login() {
   loginError.value = ''
@@ -184,7 +185,19 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
 <template>
   <form v-if="!token" class="login" @submit.prevent="login">
     <h1>Star Cards</h1>
-    <input v-model="password" type="password" placeholder="Password" autofocus required />
+    <div class="password-field">
+      <input v-model="password" :type="showPassword ? 'text' : 'password'" placeholder="Password" autofocus required />
+      <button
+        type="button"
+        class="eye"
+        :aria-label="showPassword ? 'Hide password' : 'Show password'"
+        :title="showPassword ? 'Hide password' : 'Show password'"
+        @click="showPassword = !showPassword"
+      >
+        <svg v-if="!showPassword" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+        <svg v-else viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+      </button>
+    </div>
     <p v-if="loginError" class="login-error">{{ loginError }}</p>
     <button class="primary" type="submit" :disabled="loggingIn">{{ loggingIn ? 'Checking…' : 'Enter' }}</button>
   </form>
@@ -311,6 +324,11 @@ summary { cursor: pointer; font-size: 13px; color: #8a8fa3; }
 input.ai, .ai-text { color: #FF4433; font-weight: 600; }
 .login { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; gap: 12px; width: 280px; margin: 0 auto; }
 .login h1 { margin-bottom: 4px; }
+.password-field { position: relative; display: flex; }
+.password-field input { flex: 1; padding-right: 44px; }
+.eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: none; border: none;
+       color: #8a8fa3; padding: 6px; display: flex; }
+.eye:hover { color: #e8e8ee; }
 .login-error { margin: 0; font-size: 13px; color: #FF4433; }
 .top { display: flex; justify-content: space-between; align-items: center; }
 button.link { background: none; border: none; color: #8a8fa3; font-size: 13px; padding: 4px; }
