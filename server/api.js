@@ -130,11 +130,28 @@ async function fallbackModel(apiKey) {
     .sort((a, b) => parseFloat(b.slice(7)) - parseFloat(a.slice(7)))[0]
 }
 
-async function sha256(text) {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('')
+const TOKEN_DAYS = 30
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+async function hmac(secret, text) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  return hex(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text)))
 }
-const tokenFor = (password) => sha256(`star-cards:${password}`)
+
+// Signing secret: TOKEN_SECRET if set, otherwise derived from the server-only secrets.
+// Changing the password therefore logs everyone out.
+const signingSecret = (env) => env.TOKEN_SECRET || `${env.GEMINI_API_KEY}|${env.STAR_CARDS_PASSWORD}`
+
+// Token = "<expiry ms>.<HMAC(expiry)>": expires, and says nothing about the password.
+async function issueToken(env) {
+  const exp = String(Date.now() + TOKEN_DAYS * 86400000)
+  return `${exp}.${await hmac(signingSecret(env), exp)}`
+}
+async function validToken(env, token) {
+  const [exp, sig = ''] = token.split('.')
+  if (!/^\d+$/.test(exp || '') || Number(exp) < Date.now()) return false
+  return sameText(sig, await hmac(signingSecret(env), exp))
+}
 
 // Constant-time string compare (no timing hints about how much of a token matched).
 function sameText(a, b) {
@@ -161,16 +178,16 @@ export async function handleApi(request, env, stars) {
 
   const path = new URL(request.url).pathname
   const body = await request.json().catch(() => ({}))
-  const token = await tokenFor(env.STAR_CARDS_PASSWORD)
-
   if (path.endsWith('/api/login')) {
-    if (!sameText(await tokenFor(String(body.password ?? '')), token)) return json(401, { error: 'Wrong password' })
-    return json(200, { token })
+    // Compare HMACs (equal length) so the check takes the same time whatever was typed.
+    const given = await hmac('pw', String(body.password ?? ''))
+    if (!sameText(given, await hmac('pw', env.STAR_CARDS_PASSWORD))) return json(401, { error: 'Wrong password' })
+    return json(200, { token: await issueToken(env) })
   }
 
   if (path.endsWith('/api/describe')) {
     const auth = request.headers.get('Authorization') || ''
-    if (!sameText(auth, `Bearer ${token}`)) return json(401, { error: 'Not logged in' })
+    if (!auth.startsWith('Bearer ') || !(await validToken(env, auth.slice(7)))) return json(401, { error: 'Not logged in' })
     if (!env.GEMINI_API_KEY) return json(500, { error: 'GEMINI_API_KEY is not set on the server' })
 
     const star = stars[starKey(String(body.name ?? ''))]
