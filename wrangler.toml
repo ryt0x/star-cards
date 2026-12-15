@@ -1,0 +1,9 @@
+# Cloudflare Worker = the online API (Gemini key + password check).
+# Deploy: npx wrangler deploy
+# Secrets (never in this file): npx wrangler secret put GEMINI_API_KEY / STAR_CARDS_PASSWORD
+name = "star-cards-api"
+main = "worker/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+ALLOWED_ORIGINS = "https://ryt0x.github.io,http://localhost:5173,http://localhost:5174"

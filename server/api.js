@@ -1,0 +1,201 @@
+// Star Cards API, written with standard web APIs (fetch, Request, Response, crypto.subtle)
+// so the same code runs in the Cloudflare Worker (production) and the Vite dev server (local).
+//
+//   POST /api/login     { password }         → { token }
+//   POST /api/describe  { name, missing[] }  → { nativeName, etymology, astrophysics, estimates }
+//                       (needs header  Authorization: Bearer <token>)
+//
+// Secrets come from `env`: GEMINI_API_KEY, STAR_CARDS_PASSWORD, optional GEMINI_MODEL, ALLOWED_ORIGINS.
+
+const GEMINI = 'https://generativelanguage.googleapis.com/v1beta'
+const DEFAULT_MODEL = 'gemini-3.8-flash'
+
+export const starKey = (name) => name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim()
+
+// Table cells the AI may fill in when the scraped data has no value (order = card table rows).
+export const TABLE_KEYS = ['constellation', 'hipparcos', 'vmag', 'spectral', 'mass', 'radius', 'temperature', 'distance']
+const ESTIMATE_HINTS = {
+  constellation: 'constellation full name, e.g. "Orion"',
+  hipparcos: 'Hipparcos catalogue number, formatted "HIP 27989"',
+  vmag: 'apparent visual magnitude, e.g. "4.67"',
+  spectral: 'spectral type, e.g. "B3V"',
+  mass: 'mass in solar masses, formatted "2.1 M☉"',
+  radius: 'radius in solar radii, formatted "4.8 R☉"',
+  temperature: 'effective surface temperature, formatted "9,600 K"',
+  distance: 'distance from the Sun, formatted "370 ly"',
+}
+
+function buildPrompt(star, missing = []) {
+  const facts = [
+    ['Name', star.name],
+    ['Bayer / other designation', star.bayer],
+    ['Catalog designation', star.designation],
+    ['Hipparcos number', star.hip && `HIP ${star.hip}`],
+    ['Constellation', star.constellation],
+    ['Apparent magnitude (V)', star.vmag],
+    ['Spectral type', star.spectral],
+    ['Radius (solar radii)', star.radius],
+    ['Luminosity (solar luminosities)', star.luminosity],
+    ['Distance (light-years)', star.distance],
+    ['Language of the name', star.language],
+    ['Date the IAU adopted the name', star.adopted],
+  ].filter(([, v]) => v !== '' && v != null)
+
+  return `You write the text for an IAU Working Group on Star Names (WGSN) style star info card.
+Also return "nativeName": the star's name written in its ORIGINAL script (Arabic, Chinese, Greek, Devanagari, etc.), shown after the name on the card.
+Copy it character-for-character from the source text below (pick the form that corresponds to this star's name, e.g. 胃宿 for Weixiu). If the source text contains no original-script spelling of the name, return an empty string. Never transliterate or invent one yourself.
+
+The card has two short paragraphs:
+- "etymology": where the name comes from — culture, language, original meaning (translate it), and how it came to be applied to this star.
+- "astrophysics": what kind of star it is — its spectral class and evolutionary stage explained in plain words, its size/brightness compared with the Sun, how far away it is, and where it sits in the sky.
+
+Style: factual, encyclopedic, compact, no hype, no emojis, no markdown, no headings, third person, present tense for physics.
+Each paragraph MUST be 20–30 words and at most 180 characters (it has to fit in 2–3 lines on the card). Pick only the most important facts.
+Write in English. Keep non-Latin words only if short, followed by a transliteration/translation.
+
+Source material — use ONLY this for the etymology, rephrase it, do not copy long passages verbatim:
+"""${star.origin || '(no etymology text available)'}"""
+
+Star data (scraped from the IAU catalog):
+${facts.map(([k, v]) => `- ${k}: ${v}`).join('\n')}
+
+For the astrophysics paragraph, base the numbers on the star data above. Do not invent numbers that are not listed.
+You may add well-established qualitative facts about this star (e.g. that it is a known binary or variable) only if you are confident they are correct.
+If no etymology source text is available, write "etymology" as an empty string.
+${missing.length ? `
+Also return "estimates": the catalog has NO value for these table cells, fill them from your own astronomical knowledge (published values, e.g. SIMBAD / literature):
+${missing.map((k) => `- ${k}: ${ESTIMATE_HINTS[k]}`).join('\n')}
+Keep each value short (it goes in a small table cell). If you do not know a value with reasonable confidence, return an empty string for it.` : 'Return "estimates" with every field as an empty string.'}`
+}
+
+const SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    nativeName: { type: 'STRING' },
+    etymology: { type: 'STRING' },
+    astrophysics: { type: 'STRING' },
+    estimates: {
+      type: 'OBJECT',
+      properties: Object.fromEntries(TABLE_KEYS.map((k) => [k, { type: 'STRING' }])),
+      required: TABLE_KEYS,
+    },
+  },
+  required: ['nativeName', 'etymology', 'astrophysics', 'estimates'],
+}
+
+async function generate(model, apiKey, prompt) {
+  const res = await fetch(`${GEMINI}/models/${model}:generateContent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA, temperature: 0.4 },
+    }),
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = new Error(body.error?.message || `Gemini HTTP ${res.status}`)
+    err.status = res.status
+    throw err
+  }
+  const text = body.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || ''
+  return JSON.parse(text)
+}
+
+// Keep the original-script name only if it really appears in the source text (no made-up spellings).
+// Also drop any AI table values for cells that the scraped data already has.
+function cleanResult(result, star, missing) {
+  const native = (result.nativeName || '').trim()
+  const estimates = {}
+  for (const k of missing) {
+    const v = String(result.estimates?.[k] ?? '').trim()
+    if (v) estimates[k] = v
+  }
+  return {
+    nativeName: native && star.origin.includes(native) ? native : '',
+    etymology: result.etymology || '',
+    astrophysics: result.astrophysics || '',
+    estimates,
+  }
+}
+
+// If the configured model doesn't exist (renamed/retired), pick the newest available Flash model.
+async function fallbackModel(apiKey) {
+  const res = await fetch(`${GEMINI}/models?pageSize=200`, { headers: { 'x-goog-api-key': apiKey } })
+  const { models = [] } = await res.json()
+  return models
+    .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
+    .map((m) => m.name.replace(/^models\//, ''))
+    .filter((n) => /^gemini-[\d.]+-flash$/.test(n))
+    .sort((a, b) => parseFloat(b.slice(7)) - parseFloat(a.slice(7)))[0]
+}
+
+async function sha256(text) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+const tokenFor = (password) => sha256(`star-cards:${password}`)
+
+// Constant-time string compare (no timing hints about how much of a token matched).
+function sameText(a, b) {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+let activeModel = null // remembered after a fallback
+
+export async function handleApi(request, env, stars) {
+  const origin = request.headers.get('Origin') || ''
+  const allowed = (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean)
+  const cors = allowed.includes(origin)
+    ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'POST, OPTIONS', Vary: 'Origin' }
+    : {}
+  const json = (status, data) =>
+    new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', ...cors } })
+
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
+  if (request.method !== 'POST') return json(405, { error: 'POST only' })
+  if (!env.STAR_CARDS_PASSWORD) return json(500, { error: 'STAR_CARDS_PASSWORD is not set on the server' })
+
+  const path = new URL(request.url).pathname
+  const body = await request.json().catch(() => ({}))
+  const token = await tokenFor(env.STAR_CARDS_PASSWORD)
+
+  if (path.endsWith('/api/login')) {
+    if (!sameText(await tokenFor(String(body.password ?? '')), token)) return json(401, { error: 'Wrong password' })
+    return json(200, { token })
+  }
+
+  if (path.endsWith('/api/describe')) {
+    const auth = request.headers.get('Authorization') || ''
+    if (!sameText(auth, `Bearer ${token}`)) return json(401, { error: 'Not logged in' })
+    if (!env.GEMINI_API_KEY) return json(500, { error: 'GEMINI_API_KEY is not set on the server' })
+
+    const star = stars[starKey(String(body.name ?? ''))]
+    if (!star) return json(404, { error: `"${body.name}" is not in the star list` })
+    const missing = (Array.isArray(body.missing) ? body.missing : []).filter((k) => TABLE_KEYS.includes(k))
+
+    const prompt = buildPrompt(star, missing)
+    let model = activeModel || env.GEMINI_MODEL || DEFAULT_MODEL
+    try {
+      return json(200, cleanResult(await generate(model, env.GEMINI_API_KEY, prompt), star, missing))
+    } catch (err) {
+      if (err.status === 404) {
+        const next = await fallbackModel(env.GEMINI_API_KEY).catch(() => null)
+        if (next && next !== model) {
+          activeModel = model = next
+          try {
+            return json(200, cleanResult(await generate(model, env.GEMINI_API_KEY, prompt), star, missing))
+          } catch (err2) {
+            return json(502, { error: err2.message })
+          }
+        }
+      }
+      return json(502, { error: err.message })
+    }
+  }
+
+  return json(404, { error: 'Not found' })
+}

@@ -1,0 +1,10 @@
+node_modules
+dist
+.env
+.env.local
+.env.*.local
+.dev.vars
+.wrangler
+.playwright-mcp
+/milkyway.jpg
+/public/backgrounds/milkyway.jpg
