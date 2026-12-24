@@ -1,3 +1,17 @@
+import { readNames, fetchPage, NAMES_URL } from './catalog.js'
+
+// Cache successful reads briefly. Never share an in-flight request across Worker requests.
+let recentNames
+let expires = 0
+async function findStar(key, stars) {
+  if (Object.hasOwn(stars, key)) return stars[key]
+  if (Date.now() >= expires) {
+    recentNames = readNames(await fetchPage(NAMES_URL))
+    expires = Date.now() + 60000
+  }
+  return Object.hasOwn(recentNames, key) ? recentNames[key] : null
+}
+
 // Star Cards API, written with standard web APIs (fetch, Request, Response, crypto.subtle)
 // so the same code runs in the Cloudflare Worker (production) and the Vite dev server (local).
 //
@@ -163,7 +177,7 @@ function sameText(a, b) {
 
 let activeModel = null // remembered after a fallback
 
-export async function handleApi(request, env, stars) {
+export async function handleApi(request, env, stars, getCatalog) {
   const origin = request.headers.get('Origin') || ''
   const allowed = (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean)
   const cors = allowed.includes(origin)
@@ -185,13 +199,20 @@ export async function handleApi(request, env, stars) {
     return json(200, { token: await issueToken(env) })
   }
 
-  if (path.endsWith('/api/describe')) {
+  if (path.endsWith('/api/describe') || path.endsWith('/api/lookup')) {
     const auth = request.headers.get('Authorization') || ''
     if (!auth.startsWith('Bearer ') || !(await validToken(env, auth.slice(7)))) return json(401, { error: 'Not logged in' })
+    const key = starKey(String(body.name ?? ''))
+    if (!key || key.length > 100) return json(400, { error: 'Invalid star name' })
+    let star
+    try {
+      star = await findStar(key, getCatalog ? await getCatalog() : stars)
+    } catch {
+      return json(503, { error: 'Could not refresh the Exopla catalog. Try again shortly.' })
+    }
+    if (!star) return json(404, { error: 'No match in Exopla. Check the spelling or choose a suggested name.' })
+    if (path.endsWith('/api/lookup')) return json(200, star)
     if (!env.GEMINI_API_KEY) return json(500, { error: 'GEMINI_API_KEY is not set on the server' })
-
-    const star = stars[starKey(String(body.name ?? ''))]
-    if (!star) return json(404, { error: `"${body.name}" is not in the star list` })
     const missing = (Array.isArray(body.missing) ? body.missing : []).filter((k) => TABLE_KEYS.includes(k))
 
     const prompt = buildPrompt(star, missing)

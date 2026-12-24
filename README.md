@@ -6,6 +6,12 @@ Make 1000 × 1000 star info cards: type a star name, everything else fills in.
 - Etymology / Astrophysics text is written by Gemini from the [IAU Catalog of Star Names](https://exopla.net/star-names/modern-iau-star-names/).
 - Values the website doesn't have are filled in by the AI and shown in red.
 
+## Catalog updates
+
+The Vite server refreshes src/data/stars.json when it is 24 hours old, including at startup. Failed refreshes keep the last snapshot and retry after an hour. Run npm run scrape for an immediate update. Unknown names trigger an authenticated Exopla lookup after a short pause or on Enter. Live matches use the names table until the next full statistics refresh.
+
+After deployment, the Pages workflow rebuilds daily at 03:17 UTC and on pushes to main. The Worker reads the published catalog with a one-hour cache and falls back to bundled data if Pages is unavailable. Deploy the Worker as well as Pages to enable live lookup online.
+
 ## How it's hosted
 
 | Part | Where | Secrets |

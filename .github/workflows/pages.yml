@@ -3,6 +3,8 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '17 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -24,10 +26,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run scrape
       - run: npm run build
         env:
           # Address of the Cloudflare Worker (repo Settings → Variables → Actions → API_URL)
           VITE_API_URL: ${{ vars.API_URL }}
+      - run: cp src/data/stars.json dist/catalog.json
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

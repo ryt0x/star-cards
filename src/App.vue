@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch, onMounted, nextTick } from 'vue'
-import { BACKGROUND, TABLE_ROWS, loadImage, drawCard } from './card.js'
+import { TABLE_ROWS, loadArtwork, drawCard } from './card.js'
 import stars from './data/stars.json'
 
 // API location: the Cloudflare Worker online (VITE_API_URL at build time), the Vite dev server locally.
@@ -45,7 +45,8 @@ const nativeName = ref('')
 const etymology = ref('')
 const astrophysics = ref('')
 const tableValues = ref(TABLE_ROWS.map(() => ''))
-const background = ref(null)
+const artwork = ref(null)
+const artError = ref(false)
 const status = ref('')
 const loading = ref(false) // true while Gemini is writing the text
 const missing = ref([])
@@ -141,20 +142,56 @@ function applyResult(data) {
 
 let typingTimer
 let filledName = ''
-watch(name, (value) => {
+const liveStars = new Map()
+function lookup(value, immediate = false) {
   clearTimeout(typingTimer)
-  const star = stars[starKey(value)]
-  if (!star || star.name === filledName) return
-  typingTimer = setTimeout(() => {
-    filledName = star.name
-    fillFromStar(star)
-  }, 400)
-})
+  const key = starKey(value)
+  const star = Object.hasOwn(stars, key) ? stars[key] : liveStars.get(key)
+  if (star && star.name === filledName && !immediate) return
+  const id = ++requestId
+  filledName = ''
+  loading.value = false
+  status.value = ''
+  nativeName.value = etymology.value = astrophysics.value = ''
+  tableValues.value = TABLE_ROWS.map(() => '')
+  aiCells.value = TABLE_ROWS.map(() => false)
+  missing.value = []
+  if (!key) return
+  typingTimer = setTimeout(async () => {
+    let match = star
+    if (!match) {
+      status.value = `“${value.trim()}” isn’t in the local catalog. Checking Exopla…`
+      try {
+        const res = await fetch(API_URL + '/api/lookup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token.value },
+          body: JSON.stringify({ name: value }),
+        })
+        const data = await res.json()
+        if (id !== requestId) return
+        if (res.status === 401) return logout()
+        if (res.status === 404) {
+          status.value = `No star named “${value.trim()}” was found in the local catalog or on Exopla. Check the spelling or pick a suggested name.`
+          return
+        }
+        if (!res.ok) throw new Error(data.error || 'Lookup failed')
+        liveStars.set(key, data)
+        match = data
+      } catch (error) {
+        if (id === requestId) status.value = `Couldn’t check Exopla for “${value.trim()}”. Press Enter to retry.`
+        return
+      }
+    }
+    filledName = match.name
+    fillFromStar(match)
+  }, immediate ? 0 : star ? 350 : 950)
+}
+watch(name, value => lookup(value))
 
 function render() {
-  if (!canvas.value) return
+  if (!canvas.value || !artwork.value) return
   drawCard(canvas.value, {
-    background: background.value,
+    artwork: artwork.value,
     name: name.value,
     nativeName: nativeName.value,
     etymology: etymology.value,
@@ -165,7 +202,13 @@ function render() {
 }
 
 async function loadBackground() {
-  background.value = await loadImage(BACKGROUND)
+  artError.value = false
+  try {
+    artwork.value = await loadArtwork()
+  } catch {
+    artError.value = true
+    return
+  }
   render()
 }
 
@@ -209,14 +252,16 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
     <div class="controls">
       <label>
         Name
-        <input v-model="name" type="text" list="star-names" placeholder="Type a star name, e.g. Betelgeuse" maxlength="60" autofocus />
+        <input v-model="name" @keyup.enter="lookup(name, true)" type="text" list="star-names" placeholder="Type a star name, e.g. Betelgeuse" maxlength="60" autofocus />
         <datalist id="star-names">
           <option v-for="n in starNames" :key="n" :value="n" />
         </datalist>
       </label>
-      <button class="primary" :disabled="loading" @click="download">Download PNG</button>
+      <button class="primary" :disabled="loading || !artwork" @click="download">Download PNG</button>
     </div>
-    <p v-if="status" class="status">{{ status }}</p>
+    <p v-if="artError" role="alert">Card artwork failed to load. <button @click="loadBackground">Retry</button></p>
+    <p v-else-if="!artwork" role="status">Loading card artwork…</p>
+    <p v-if="status" role="status" class="status">{{ status }}</p>
     <p v-if="aiCells.some(Boolean)" class="status">
       <span class="ai-text">Red</span> = filled in by the AI (not on the website):
       {{ TABLE_ROWS.filter((_, i) => aiCells[i]).join(', ') }}
@@ -250,7 +295,7 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
         <span>Loading...</span>
       </div>
     </div>
-    <p class="hint">Output is 1000 × 1000 px. Background credits: public/backgrounds/CREDITS.md</p>
+    <p class="hint">Output is 1000 × 1000 px. WGSN / IAU</p>
   </main>
 </template>
 

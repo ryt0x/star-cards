@@ -34,10 +34,11 @@
 - All table text white and bold; assumed: 24 px Calibri, 8 px cell padding, thin white grid lines (60% opacity); values shrink to fit the cell
 - The section text shrinks so sections + table always fit above y = 950
 
-## Background
-- Fixed image: `public/backgrounds/milky-way-cygnus.jpg` — dark Milky Way band toward Cygnus (A. Fujii, public domain), cropped square + resized to 1000 × 1000. Picked because the old `milkyway.jpg` was too bright behind the white text (12% bright pixels in the text area vs ~1%)
-- Set via `BACKGROUND` in `src/card.js`
-- Credits in `public/backgrounds/CREDITS.md`
+## Artwork
+- public/wgsn/Picture1–8 are row icons. Picture9 is the logo, Picture10 the background and Picture11 the name banner.
+- public/stars.png is an illustrated 4 × 2 atlas in O B A F / G K M Sun order. src/stars.js selects by spectral class, falls back to temperature and rotates by name.
+- Both comparison disks use the same scale. The banner portrait is independent. Missing or invalid radius hides the Sun. Without a supported class or temperature, no disks are shown.
+- The table ends by y = 835 for normal descriptions to reserve the footer.
 
 ## App
 - Vue 3 + Vite, run with `npm run dev` → http://localhost:5173

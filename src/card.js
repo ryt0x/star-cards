@@ -1,3 +1,4 @@
+import { drawStars } from './stars.js'
 // Card layout spec — keep in sync with NOTES.md
 export const CARD = {
   size: 1000,
@@ -26,9 +27,9 @@ export const CARD = {
     fontSize: 30, // label size; shrinks automatically if text is too long
     textFontSize: 26, // white content size (scales together with the label)
     minFontSize: 14,
-    lineHeight: 40, // at the label size, scales with font size
-    bottomMargin: 50, // text never goes below y = 950
-    gap: 30, // extra space between the two sections
+    lineHeight: 33, // at the label size, scales with font size
+    bottomMargin: 165, // text never goes below y = 950
+    gap: 10, // extra space between the two sections
     font: 'Calibri, Carlito, sans-serif',
     labelWeight: 700,
     labelColor: '#62E1F1',
@@ -37,7 +38,7 @@ export const CARD = {
   },
   // 2 x 8 data table under the Astrophysics text
   table: {
-    gapAbove: 35, // from the bottom of the last Astrophysics line
+    gapAbove: 20, // from the bottom of the last Astrophysics line
     left: 78,
     colWidths: [250, 160],
     rowHeight: 53,
@@ -67,8 +68,13 @@ export const TABLE_ROWS = [
   'Distance',
 ]
 
-// Fixed background image (file in /public/backgrounds)
-export const BACKGROUND = `${import.meta.env.BASE_URL}backgrounds/milky-way-cygnus.jpg`
+export async function loadArtwork() {
+  const images = await Promise.all(Array.from({ length: 11 }, (_, i) =>
+    loadImage(`${import.meta.env.BASE_URL}wgsn/Picture${i + 1}.png`)
+  ))
+  const atlas = await loadImage(import.meta.env.BASE_URL + "stars.png")
+  return { atlas, icons: images.slice(0, 8), logo: images[8], background: images[9], banner: images[10] }
+}
 
 export function loadImage(src) {
   return new Promise((resolve, reject) => {
@@ -80,7 +86,8 @@ export function loadImage(src) {
 }
 
 // Draw the full card onto a 1000x1000 canvas
-export function drawCard(canvas, { background, name, nativeName = '', etymology = '', astrophysics = '', tableValues = [], aiCells = [] }) {
+export function drawCard(canvas, { artwork, name, nativeName = '', etymology = '', astrophysics = '', tableValues = [], aiCells = [] }) {
+  const { background, icons } = artwork
   const { size, banner, name: n } = CARD
   canvas.width = size
   canvas.height = size
@@ -100,17 +107,12 @@ export function drawCard(canvas, { background, name, nativeName = '', etymology 
   }
 
   // Name banner
-  const [r, g, b] = banner.color
-  const grad = ctx.createLinearGradient(0, 0, size, 0)
-  grad.addColorStop(0, `rgba(${r},${g},${b},${banner.opacityStart})`)
-  grad.addColorStop(1, `rgba(${r},${g},${b},${banner.opacityEnd})`)
-  ctx.fillStyle = grad
-  ctx.fillRect(0, banner.top, size, banner.height)
+  ctx.drawImage(artwork.banner, 0, banner.top, size, banner.height)
 
   // Name text + original-script spelling after it (e.g. "Weixiu 胃宿"), shrunk together to fit
   if (name) {
     let fontSize = n.maxFontSize
-    const maxWidth = size - n.paddingLeft * 2
+    const maxWidth = 670
     const nameFont = (fs) => `${n.weight} ${fs}px ${n.font}`
     const nativeFont = (fs) => `${n.nativeWeight} ${fs}px ${n.font}`
     let nameW
@@ -149,10 +151,14 @@ export function drawCard(canvas, { background, name, nativeName = '', etymology 
   }
   const sectionsBottom = layoutSections(ctx, texts, fontSize, true)
 
-  drawTable(ctx, sectionsBottom + t.gapAbove, tableValues, aiCells)
+  const top = Math.max(385, sectionsBottom + t.gapAbove)
+  drawStars(ctx, artwork, name, tableValues, top, top + tableHeight)
+  ctx.fillStyle = "rgba(6, 9, 20, .52)"
+  ctx.fillRect(t.left, top, t.colWidths[0] + t.colWidths[1], tableHeight)
+  drawTable(ctx, top, tableValues, aiCells, icons)
 }
 
-function drawTable(ctx, top, values, aiCells = []) {
+function drawTable(ctx, top, values, aiCells, icons) {
   const t = CARD.table
   const [w1, w2] = t.colWidths
   const width = w1 + w2
@@ -191,7 +197,12 @@ function drawTable(ctx, top, values, aiCells = []) {
   }
   TABLE_ROWS.forEach((label, i) => {
     const cy = top + i * t.rowHeight + t.rowHeight / 2
-    cellText(label, t.left, w1, cy, t.labelWeight, t.labelColor)
+    const icon = icons[i]
+    const scale = Math.min(37 / icon.width, 37 / icon.height)
+    const w = icon.width * scale
+    const h = icon.height * scale
+    ctx.drawImage(icon, t.left + w1 - 24 - w / 2, cy - h / 2, w, h)
+    cellText(label, t.left, w1 - 42, cy, t.labelWeight, t.labelColor)
     cellText(values[i] || '', t.left + w1, w2, cy, t.valueWeight, aiCells[i] ? t.aiValueColor : t.valueColor, true)
   })
 }
