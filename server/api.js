@@ -1,3 +1,4 @@
+import { research } from './research.js'
 import { readNames, fetchPage, NAMES_URL } from './catalog.js'
 
 // Cache successful reads briefly. Never share an in-flight request across Worker requests.
@@ -59,9 +60,8 @@ function buildPrompt(star, missing = []) {
 Also return "nativeName": the star's name written in its ORIGINAL script (Arabic, Chinese, Greek, Devanagari, etc.), shown after the name on the card.
 Copy it character-for-character from the source text below (pick the form that corresponds to this star's name, e.g. 胃宿 for Weixiu). If the source text contains no original-script spelling of the name, return an empty string. Never transliterate or invent one yourself.
 
-The card has two short paragraphs:
+Write one short paragraph:
 - "etymology": where the name comes from — culture, language, original meaning (translate it), and how it came to be applied to this star.
-- "astrophysics": what kind of star it is — its spectral class and evolutionary stage explained in plain words, its size/brightness compared with the Sun, how far away it is, and where it sits in the sky.
 
 Style: factual, encyclopedic, compact, no hype, no emojis, no markdown, no headings, third person, present tense for physics.
 Each paragraph MUST be 20–30 words and at most 180 characters (it has to fit in 2–3 lines on the card). Pick only the most important facts.
@@ -73,8 +73,6 @@ Source material — use ONLY this for the etymology, rephrase it, do not copy lo
 Star data (scraped from the IAU catalog):
 ${facts.map(([k, v]) => `- ${k}: ${v}`).join('\n')}
 
-For the astrophysics paragraph, base the numbers on the star data above. Do not invent numbers that are not listed.
-You may add well-established qualitative facts about this star (e.g. that it is a known binary or variable) only if you are confident they are correct.
 If no etymology source text is available, write "etymology" as an empty string.
 ${missing.length ? `
 Also return "estimates": the catalog has NO value for these table cells, fill them from your own astronomical knowledge (published values, e.g. SIMBAD / literature):
@@ -87,14 +85,13 @@ const SCHEMA = {
   properties: {
     nativeName: { type: 'STRING' },
     etymology: { type: 'STRING' },
-    astrophysics: { type: 'STRING' },
     estimates: {
       type: 'OBJECT',
       properties: Object.fromEntries(TABLE_KEYS.map((k) => [k, { type: 'STRING' }])),
       required: TABLE_KEYS,
     },
   },
-  required: ['nativeName', 'etymology', 'astrophysics', 'estimates'],
+  required: ['nativeName', 'etymology', 'estimates'],
 }
 
 async function generate(model, apiKey, prompt) {
@@ -128,7 +125,6 @@ function cleanResult(result, star, missing) {
   return {
     nativeName: native && star.origin.includes(native) ? native : '',
     etymology: result.etymology || '',
-    astrophysics: result.astrophysics || '',
     estimates,
   }
 }
@@ -217,15 +213,22 @@ export async function handleApi(request, env, stars, getCatalog) {
 
     const prompt = buildPrompt(star, missing)
     let model = activeModel || env.GEMINI_MODEL || DEFAULT_MODEL
+    const previous = typeof body.previous === 'string' ? body.previous.slice(0, 180) : ''
+    const search = () => research(GEMINI + '/models/' + model + ':generateContent', env.GEMINI_API_KEY, star, previous)
+    if (body.researchOnly === true) return json(200, await search())
+    async function describe() {
+      const base = cleanResult(await generate(model, env.GEMINI_API_KEY, prompt), star, missing)
+      return json(200, { ...base, ...await search() })
+    }
     try {
-      return json(200, cleanResult(await generate(model, env.GEMINI_API_KEY, prompt), star, missing))
+      return await describe()
     } catch (err) {
       if (err.status === 404) {
         const next = await fallbackModel(env.GEMINI_API_KEY).catch(() => null)
         if (next && next !== model) {
           activeModel = model = next
           try {
-            return json(200, cleanResult(await generate(model, env.GEMINI_API_KEY, prompt), star, missing))
+            return await describe()
           } catch (err2) {
             return json(502, { error: err2.message })
           }

@@ -78,6 +78,39 @@ function tableFor(star) {
 }
 
 const textCache = new Map()
+const researchInfo = ref(null)
+const researchNotice = ref('')
+const searching = ref(false)
+
+async function regenerate() {
+  const starName = name.value
+  const previous = astrophysics.value
+  const id = ++requestId
+  searching.value = true
+  researchNotice.value = ''
+  try {
+    const res = await fetch(API_URL + '/api/describe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token.value },
+      body: JSON.stringify({ name: starName, researchOnly: true, previous }),
+    })
+    const data = await res.json()
+    if (id !== requestId) return
+    if (res.status === 401) { filledName = ''; return logout() }
+    if (!res.ok) throw new Error(data.error || 'Search failed')
+    if (!data.astrophysics || !data.sources?.length) {
+      researchNotice.value = data.review || 'No new sourced fact found. Existing text preserved.'
+      return
+    }
+    astrophysics.value = data.astrophysics
+    researchInfo.value = data
+    textCache.set(starName, { ...textCache.get(starName), ...data })
+  } catch (error) {
+    if (id === requestId) researchNotice.value = error.message
+  } finally {
+    if (id === requestId) searching.value = false
+  }
+}
 let requestId = 0
 
 async function fillFromStar(star) {
@@ -113,9 +146,9 @@ async function fillFromStar(star) {
       return
     }
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
-    textCache.set(star.name, data)
+    if (data.sources?.length && data.astrophysics) textCache.set(star.name, data)
     applyResult(data)
-    status.value = data.etymology ? '' : 'No etymology text on the IAU page for this star.'
+    status.value = data.etymology ? '' : 'Etymology needs review.'
   } catch (err) {
     if (id === requestId) status.value = `Gemini failed: ${err.message}`
   } finally {
@@ -124,6 +157,7 @@ async function fillFromStar(star) {
 }
 
 function applyResult(data) {
+  researchInfo.value = data
   nativeName.value = data.nativeName
   etymology.value = data.etymology
   astrophysics.value = data.astrophysics
@@ -148,6 +182,9 @@ function lookup(value, immediate = false) {
   const key = starKey(value)
   const star = Object.hasOwn(stars, key) ? stars[key] : liveStars.get(key)
   if (star && star.name === filledName && !immediate) return
+  researchInfo.value = null
+  researchNotice.value = ''
+  searching.value = false
   const id = ++requestId
   filledName = ''
   loading.value = false
@@ -257,11 +294,26 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
           <option v-for="n in starNames" :key="n" :value="n" />
         </datalist>
       </label>
-      <button class="primary" :disabled="loading || !artwork" @click="download">Download PNG</button>
+      <button class="primary" :disabled="loading || searching || !artwork" @click="download">Download PNG</button>
     </div>
     <p v-if="artError" role="alert">Card artwork failed to load. <button @click="loadBackground">Retry</button></p>
     <p v-else-if="!artwork" role="status">Loading card artwork…</p>
     <p v-if="status" role="status" class="status">{{ status }}</p>
+    <section v-if="researchInfo" class="research">
+      <button class="link" :disabled="searching" @click="regenerate">
+        {{ searching ? 'Searching…' : 'Regenerate astrophysics' }}
+      </button>
+      <p v-if="researchNotice || researchInfo.review" role="status" class="status">
+        {{ researchNotice || researchInfo.review }}
+      </p>
+      <div v-if="researchInfo.sources?.length">
+        {{ astrophysics === researchInfo.astrophysics ? 'Astrophysics sources' : 'Sources for the original draft' }}
+        <a v-for="(source, i) in researchInfo.sources" :key="source.url"
+           :href="source.url" target="_blank" rel="noopener noreferrer">{{ i + 1 }}. {{ source.title }}</a>
+      </div>
+      <iframe v-if="researchInfo.suggestions" title="Google Search suggestions"
+        sandbox="allow-popups allow-popups-to-escape-sandbox" :srcdoc="researchInfo.suggestions"></iframe>
+    </section>
     <p v-if="aiCells.some(Boolean)" class="status">
       <span class="ai-text">Red</span> = filled in by the AI (not on the website):
       {{ TABLE_ROWS.filter((_, i) => aiCells[i]).join(', ') }}
@@ -279,7 +331,7 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
     </label>
     <label>
       Astrophysics
-      <textarea v-model="astrophysics" rows="3" placeholder="Facts about the star"></textarea>
+      <textarea :disabled="searching" v-model="astrophysics" rows="3" placeholder="Facts about the star"></textarea>
     </label>
     <div class="table-inputs">
       <label v-for="(row, i) in TABLE_ROWS" :key="row">
@@ -377,6 +429,9 @@ input.ai, .ai-text { color: #FF4433; font-weight: 600; }
 .login-error { margin: 0; font-size: 13px; color: #FF4433; }
 .top { display: flex; justify-content: space-between; align-items: center; }
 button.link { background: none; border: none; color: #8a8fa3; font-size: 13px; padding: 4px; }
+.research { font-size: 14px; display: grid; gap: 8px; justify-items: start; }
+.research a { display: inline-block; margin-left: 10px; color: #7fe6ff; }
+.research iframe { border: 0; width: 100%; height: 92px; }
 .status { margin: 0; font-size: 13px; color: #ffb347; }
 .hint { margin: 0; font-size: 12px; color: #8a8fa3; }
 </style>
