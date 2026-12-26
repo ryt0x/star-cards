@@ -307,7 +307,7 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
         {{ researchNotice || researchInfo.review }}
       </p>
       <div v-if="researchInfo.sources?.length">
-        {{ astrophysics === researchInfo.astrophysics ? 'Astrophysics sources' : 'Sources for the original draft' }}
+        {{ astrophysics === researchInfo.astrophysics ? (researchInfo.historical ? 'Light travel time · historical event sources' : 'Astrophysics sources') : 'Sources for the original draft' }}
         <a v-for="(source, i) in researchInfo.sources" :key="source.url"
            :href="source.url" target="_blank" rel="noopener noreferrer">{{ i + 1 }}. {{ source.title }}</a>
       </div>

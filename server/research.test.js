@@ -65,3 +65,35 @@ test('authenticated search preserves base data on failure and retries independen
   assert.equal(baseCalls, 1)
   assert.equal(retry.etymology, undefined)
 })
+
+import { research, lightContext } from './research.js'
+const now = new Date().getUTCFullYear()
+const run = (star, previous) => research('https://example.org', 'mock', star, previous)
+function simulate(t, ...answers) {
+  return t.mock.method(globalThis, 'fetch', async () => Response.json({ candidates: [answers.shift()] }))
+}
+test('Remenherysah gets the historical comparison only after a failed discovery', async t => {
+  const star = Object.values(stars).find(s => s.hip === '23123')
+  simulate(t, candidate(), {}, {})
+  assert.equal((await run(star)).astrophysics, disk)
+  const result = await run(star)
+  assert.match(result.astrophysics, /orange .K2-type.*Crab Nebula in 1054/)
+  assert.ok(result.astrophysics.length <= 180 && result.historical)
+  assert.equal((await run(star, disk)).astrophysics, '')
+})
+test('date and source checks include BCE and exclude out-of-range events', async t => {
+  const star = { spectral: 'G2V', distance: now + 99 }
+  const clause = 'observers mapped the skies in 100 BCE'
+  simulate(t, {}, candidate(clause), {}, candidate('observers mapped the skies in 900 CE'), {}, {})
+  assert.ok((await run(star)).historical)
+  assert.equal((await run(star)).astrophysics, '')
+  assert.equal((await run(star)).astrophysics, '')
+  assert.equal(lightContext({ ...star, distance: '' }), null)
+  assert.equal(lightContext({ ...star, spectral: '' }), null)
+})
+test('a giant gets the pressure connection and both references', async t => {
+  simulate(t, {})
+  const result = await run({ spectral: 'K3III', distance: now - 1643 })
+  assert.match(result.astrophysics, /Torricelli.*gravity/)
+  assert.equal(result.sources.length, 2)
+})
