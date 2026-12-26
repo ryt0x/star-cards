@@ -97,3 +97,30 @@ test('a giant gets the pressure connection and both references', async t => {
   assert.match(result.astrophysics, /Torricelli.*gravity/)
   assert.equal(result.sources.length, 2)
 })
+
+test('offline catalog facts survive search outages and never override a draft', async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('offline') })
+  const fact = await run(stars.sipazianna)
+  assert.match(fact.astrophysics, /companion.*15%/)
+  assert.match(fact.sources[0].url, /caltech.edu/)
+  assert.match((await run(stars.vega)).astrophysics, /debris/)
+  assert.equal((await run(stars.sipazianna, 'existing text')).astrophysics, '')
+})
+test('nearest historical event is used even during an outage', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 429 }))
+  const fact = await run({ spectral: 'G0V', distance: now - 1998 })
+  assert.match(fact.astrophysics, /Space Station module launched in 1998/)
+  assert.equal(fact.historical, true)
+  assert.match(fact.sources[0].url, /zarya/)
+})
+test('citation may omit a subject but never a negation or another claim', () => {
+  const phrase = 'has a companion.'
+  assert.ok(selectFact(candidate('The star  ' + phrase, phrase)).astrophysics)
+  assert.ok(selectFact(candidate('It possibly ' + phrase, phrase)).review)
+  assert.ok(selectFact(candidate('It never ' + phrase, phrase)).review)
+})
+test('live grounded caption wins over local reference', async t => {
+  const text = 'The star has a faint companion.'
+  simulate(t, candidate(text))
+  assert.equal((await run(stars.sipazianna)).astrophysics, text)
+})
