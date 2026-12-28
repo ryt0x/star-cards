@@ -124,3 +124,35 @@ test('live grounded caption wins over local reference', async t => {
   simulate(t, candidate(text))
   assert.equal((await run(stars.sipazianna)).astrophysics, text)
 })
+
+test('catalog coverage during an outage, including sparse and multi-planet systems', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 429 }))
+  const entries = Object.values(stars).filter(s => !['Name', 'proper names'].includes(s.name))
+  const blanks = []
+  for (const star of entries) {
+    const result = await run(star)
+    if (!result.astrophysics) {
+      blanks.push(star.name)
+      continue
+    }
+    assert.ok(result.astrophysics.length <= 180, star.name)
+    assert.doesNotMatch(result.astrophysics, /NaN|undefined|Infinity/)
+    assert.ok(result.sources.length && result.sources.every(s => new URL(s.url).protocol === 'https:'), star.name)
+  }
+  assert.ok(blanks.length <= entries.length * 0.02, blanks.join(', '))
+  assert.match((await run(stars.orkaria)).astrophysics, /1.58 Earth days/)
+  assert.match((await run(stars.lich)).astrophysics, /3 planets/)
+  assert.match((await run(stars.matza)).astrophysics, /imaged/)
+  assert.equal((await run(stars.orkaria, 'My own draft')).astrophysics, '')
+})
+
+test('fallback uses measured values only and skips unsupported stars', async t => {
+  simulate(t, {}, {}, {})
+  const solar = await run({ name: 'Example', luminosity: 14400 })
+  assert.match(solar.astrophysics, /10 days/)
+  const sparse = await run({ name: 'Example', distance: 326.156 })
+  assert.match(sparse.astrophysics, /10 milliarcseconds/)
+  const empty = await run({ name: 'Example', designation: 'GJ 1214 A', distance: -5, luminosity: Infinity })
+  assert.equal(empty.astrophysics, '')
+  assert.ok(empty.review)
+})

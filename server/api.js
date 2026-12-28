@@ -94,9 +94,9 @@ const SCHEMA = {
   required: ['nativeName', 'etymology', 'estimates'],
 }
 
-async function generate(model, apiKey, prompt) {
+async function generate(model, apiKey, prompt, signal) {
   const res = await fetch(`${GEMINI}/models/${model}:generateContent`, {
-    method: 'POST',
+    method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(35000)]),
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -130,8 +130,8 @@ function cleanResult(result, star, missing) {
 }
 
 // If the configured model doesn't exist (renamed/retired), pick the newest available Flash model.
-async function fallbackModel(apiKey) {
-  const res = await fetch(`${GEMINI}/models?pageSize=200`, { headers: { 'x-goog-api-key': apiKey } })
+async function fallbackModel(apiKey, signal) {
+  const res = await fetch(`${GEMINI}/models?pageSize=200`, { signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), headers: { 'x-goog-api-key': apiKey } })
   const { models = [] } = await res.json()
   return models
     .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
@@ -214,17 +214,18 @@ export async function handleApi(request, env, stars, getCatalog) {
     const prompt = buildPrompt(star, missing)
     let model = activeModel || env.GEMINI_MODEL || DEFAULT_MODEL
     const previous = typeof body.previous === 'string' ? body.previous.slice(0, 180) : ''
-    const search = () => research(GEMINI + '/models/' + model + ':generateContent', env.GEMINI_API_KEY, star, previous)
+    const search = () => research(GEMINI + '/models/' + model + ':generateContent', env.GEMINI_API_KEY, star, previous, request.signal)
     if (body.researchOnly === true) return json(200, await search())
     async function describe() {
-      const base = cleanResult(await generate(model, env.GEMINI_API_KEY, prompt), star, missing)
+      const base = cleanResult(await generate(model, env.GEMINI_API_KEY, prompt, request.signal), star, missing)
+      if (body.baseOnly === true) return json(200, base)
       return json(200, { ...base, ...await search() })
     }
     try {
       return await describe()
     } catch (err) {
       if (err.status === 404) {
-        const next = await fallbackModel(env.GEMINI_API_KEY).catch(() => null)
+        const next = await fallbackModel(env.GEMINI_API_KEY, request.signal).catch(() => null)
         if (next && next !== model) {
           activeModel = model = next
           try {

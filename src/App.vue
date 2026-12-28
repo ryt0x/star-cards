@@ -2,6 +2,7 @@
 import { ref, watch, onMounted, nextTick } from 'vue'
 import { TABLE_ROWS, loadArtwork, drawCard } from './card.js'
 import stars from './data/stars.json'
+import { systemFact, measurementFact } from './catalogFacts.js'
 
 // API location: the Cloudflare Worker online (VITE_API_URL at build time), the Vite dev server locally.
 const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
@@ -35,6 +36,9 @@ async function login() {
 }
 
 function logout() {
+  cancelPending()
+  filledName = ''
+  name.value = ''
   token.value = ''
   localStorage.removeItem('starCardsToken')
 }
@@ -77,90 +81,115 @@ function tableFor(star) {
   ].map((v) => String(v ?? ''))
 }
 
-const textCache = new Map()
 const researchInfo = ref(null)
 const researchNotice = ref('')
 const searching = ref(false)
+let controller
+let requestId = 0
 
-async function regenerate() {
-  const starName = name.value
-  const previous = astrophysics.value
-  const id = ++requestId
+function cancelPending() {
+  clearTimeout(typingTimer)
+  controller?.abort()
+  requestId++
+  loading.value = searching.value = false
+}
+
+// Cache the two halves independently so a failed search can retry on its own.
+function cacheKey(star, part) {
+  return ['starCards:v1', API_URL, star.name, part].join(':')
+}
+
+function cached(star, part) {
+  try {
+    const entry = JSON.parse(localStorage.getItem(cacheKey(star, part)))
+    if (entry?.expires > Date.now() && entry.catalog === JSON.stringify(star)) return entry.data
+  } catch { /* Treat corrupt or inaccessible storage as a miss. */ }
+}
+
+function remember(star, part, data) {
+  try {
+    localStorage.setItem(cacheKey(star, part), JSON.stringify({
+      catalog: JSON.stringify(star), expires: Date.now() + 7 * 86400000, data,
+    }))
+  } catch { /* Storage may be full. Keep showing the live result. */ }
+}
+
+async function describe(body, id) {
+  const res = await fetch(API_URL + '/api/describe', {
+    method: 'POST', signal: controller.signal,
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token.value },
+    body: JSON.stringify(body),
+  })
+  const data = await res.json()
+  if (id !== requestId) return
+  if (res.status === 401) return logout()
+  if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status)
+  return data
+}
+
+async function loadResearch(star, id, previous = '') {
   searching.value = true
   researchNotice.value = ''
   try {
-    const res = await fetch(API_URL + '/api/describe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token.value },
-      body: JSON.stringify({ name: starName, researchOnly: true, previous }),
-    })
-    const data = await res.json()
-    if (id !== requestId) return
-    if (res.status === 401) { filledName = ''; return logout() }
-    if (!res.ok) throw new Error(data.error || 'Search failed')
+    const data = await describe({ name: star.name, researchOnly: true, previous }, id)
+    if (!data || id !== requestId) return
     if (!data.astrophysics || !data.sources?.length) {
+      if (!astrophysics.value) researchInfo.value = data
       researchNotice.value = data.review || 'No new sourced fact found. Existing text preserved.'
       return
     }
     astrophysics.value = data.astrophysics
     researchInfo.value = data
-    textCache.set(starName, { ...textCache.get(starName), ...data })
+    remember(star, 'research', data)
   } catch (error) {
-    if (id === requestId) researchNotice.value = error.message
+    if (id !== requestId) return
+    const fallback = !previous.trim() && (systemFact(star) || measurementFact(star))
+    if (fallback) {
+      astrophysics.value = fallback.astrophysics
+      researchInfo.value = fallback
+      researchNotice.value = 'Search failed. Showing a catalog caption.'
+    } else researchNotice.value = error.message
   } finally {
     if (id === requestId) searching.value = false
   }
 }
-let requestId = 0
+
+function regenerate() {
+  const key = starKey(name.value)
+  const star = stars[key] || liveStars.get(key)
+  if (star && !searching.value) loadResearch(star, requestId, astrophysics.value)
+}
 
 async function fillFromStar(star) {
   name.value = star.name
   tableValues.value = tableFor(star)
-  aiCells.value = TABLE_ROWS.map(() => false)
   const missingKeys = TABLE_KEYS.filter((_, i) => !tableValues.value[i])
   missing.value = TABLE_ROWS.filter((_, i) => !tableValues.value[i])
-
-  const id = ++requestId
-  if (textCache.has(star.name)) {
-    applyResult(textCache.get(star.name))
-    status.value = ''
-    loading.value = false
-    return
-  }
-  loading.value = true
-  nativeName.value = ''
-  etymology.value = ''
-  astrophysics.value = ''
+  const id = requestId
   status.value = ''
+  researchInfo.value = cached(star, 'research') || {}
+  if (researchInfo.value.astrophysics) astrophysics.value = researchInfo.value.astrophysics
+  else loadResearch(star, id)
+
+  const base = cached(star, 'base')
+  if (base) return applyBase(base)
+  loading.value = true
   try {
-    const res = await fetch(`${API_URL}/api/describe`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token.value}` },
-      body: JSON.stringify({ name: star.name, missing: missingKeys }),
-    })
-    const data = await res.json()
-    if (id !== requestId) return // a newer star was picked meanwhile
-    if (res.status === 401) {
-      filledName = '' // so the star fills again after logging back in
-      logout()
-      return
-    }
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
-    if (data.sources?.length && data.astrophysics) textCache.set(star.name, data)
-    applyResult(data)
+    const data = await describe({ name: star.name, missing: missingKeys, baseOnly: true }, id)
+    if (!data || id !== requestId) return
+    if (data.etymology) remember(star, 'base', data)
+    applyBase(data)
     status.value = data.etymology ? '' : 'Etymology needs review.'
   } catch (err) {
-    if (id === requestId) status.value = `Gemini failed: ${err.message}`
+    if (id === requestId) status.value = 'Gemini failed: ' + err.message
   } finally {
     if (id === requestId) loading.value = false
   }
 }
 
-function applyResult(data) {
-  researchInfo.value = data
-  nativeName.value = data.nativeName
-  etymology.value = data.etymology
-  astrophysics.value = data.astrophysics
+function applyBase(data) {
+  if (!nativeName.value) nativeName.value = data.nativeName
+  if (!etymology.value) etymology.value = data.etymology
   const values = [...tableValues.value]
   const ai = [...aiCells.value]
   TABLE_KEYS.forEach((k, i) => {
@@ -178,14 +207,15 @@ let typingTimer
 let filledName = ''
 const liveStars = new Map()
 function lookup(value, immediate = false) {
-  clearTimeout(typingTimer)
   const key = starKey(value)
   const star = Object.hasOwn(stars, key) ? stars[key] : liveStars.get(key)
-  if (star && star.name === filledName && !immediate) return
+  if (star && star.name === filledName && (!immediate || loading.value || searching.value)) return
+  cancelPending()
+  controller = new AbortController()
   researchInfo.value = null
   researchNotice.value = ''
   searching.value = false
-  const id = ++requestId
+  const id = requestId
   filledName = ''
   loading.value = false
   status.value = ''
@@ -194,13 +224,17 @@ function lookup(value, immediate = false) {
   aiCells.value = TABLE_ROWS.map(() => false)
   missing.value = []
   if (!key) return
+  if (star && cached(star, 'base') && cached(star, 'research')) {
+    filledName = star.name
+    return fillFromStar(star)
+  }
   typingTimer = setTimeout(async () => {
     let match = star
     if (!match) {
       status.value = `“${value.trim()}” isn’t in the local catalog. Checking Exopla…`
       try {
         const res = await fetch(API_URL + '/api/lookup', {
-          method: 'POST',
+          method: 'POST', signal: controller.signal,
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token.value },
           body: JSON.stringify({ name: value }),
         })
@@ -299,6 +333,7 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
     <p v-if="artError" role="alert">Card artwork failed to load. <button @click="loadBackground">Retry</button></p>
     <p v-else-if="!artwork" role="status">Loading card artwork…</p>
     <p v-if="status" role="status" class="status">{{ status }}</p>
+    <p v-if="loading" role="status" class="status">Filling in etymology and missing statistics…</p>
     <section v-if="researchInfo" class="research">
       <button class="link" :disabled="searching" @click="regenerate">
         {{ searching ? 'Searching…' : 'Regenerate astrophysics' }}
@@ -307,7 +342,7 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
         {{ researchNotice || researchInfo.review }}
       </p>
       <div v-if="researchInfo.sources?.length">
-        {{ astrophysics === researchInfo.astrophysics ? (researchInfo.historical ? 'Light travel time · historical event sources' : 'Astrophysics sources') : 'Sources for the original draft' }}
+        {{ astrophysics === researchInfo.astrophysics ? (researchInfo.historical ? 'Light travel time · historical event sources' : researchInfo.catalogFallback ? 'Catalog caption sources' : 'Astrophysics sources') : 'Sources for the original draft' }}
         <a v-for="(source, i) in researchInfo.sources" :key="source.url"
            :href="source.url" target="_blank" rel="noopener noreferrer">{{ i + 1 }}. {{ source.title }}</a>
       </div>
@@ -318,7 +353,7 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
       <span class="ai-text">Red</span> = filled in by the AI (not on the website):
       {{ TABLE_ROWS.filter((_, i) => aiCells[i]).join(', ') }}
     </p>
-    <p v-if="missing.length" class="status">Still empty (not on the website, AI didn't know): {{ missing.join(', ') }}</p>
+    <p v-if="!loading && missing.length" class="status">Still empty (not on the website, AI didn't know): {{ missing.join(', ') }}</p>
     <details>
       <summary>Edit filled-in text and table</summary>
     <label>
@@ -340,12 +375,8 @@ watch(token, () => nextTick(render)) // canvas appears after logging in
       </label>
     </div>
     </details>
-    <div class="card-wrap" :class="{ loading }">
+    <div class="card-wrap">
       <canvas ref="canvas" width="1000" height="1000"></canvas>
-      <div v-if="loading" class="loader">
-        <div class="spinner"></div>
-        <span>Loading...</span>
-      </div>
     </div>
     <p class="hint">Output is 1000 × 1000 px. WGSN / IAU</p>
   </main>
@@ -393,27 +424,6 @@ button {
 button.primary { background: #ff8c00; border-color: #ff8c00; color: #111; font-weight: 600; }
 canvas { width: 100%; height: auto; border-radius: 8px; display: block; transition: filter 0.3s; }
 .card-wrap { position: relative; }
-.card-wrap.loading canvas { filter: grayscale(1) brightness(0.45); }
-.loader {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  font-size: 15px;
-  color: #e8e8ee;
-}
-.spinner {
-  width: 44px;
-  height: 44px;
-  border: 4px solid rgba(255, 255, 255, 0.2);
-  border-top-color: #ff8c00;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin { to { transform: rotate(360deg); } }
 button:disabled { opacity: 0.5; cursor: wait; }
 details[open] > summary { margin-bottom: 16px; }
 details > label, details > .table-inputs { margin-bottom: 16px; }

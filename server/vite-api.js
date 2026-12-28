@@ -37,8 +37,11 @@ export function apiPlugin(env) {
         if (!req.url.startsWith('/api/')) return next()
         let raw = ''
         for await (const chunk of req) raw += chunk
+        const controller = new AbortController()
+        res.once("close", () => { if (!res.writableEnded) controller.abort() })
         const request = new Request(`http://localhost${req.url}`, {
           method: req.method,
+          signal: controller.signal,
           headers: req.headers,
           body: ['GET', 'HEAD'].includes(req.method) ? undefined : raw,
         })

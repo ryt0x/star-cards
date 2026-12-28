@@ -1,3 +1,5 @@
+import { systemFact, measurementFact } from '../src/catalogFacts.js'
+
 const topic = /rotat|spin|flatten|oblat|gravity darken|equator|pole-on|companion|binary|multiple system|triple system|orbit|eclips|planet|brown dwarf|variab|pulsat|brighten|dimm|flares?|starspot|magnet|dust|debris|di[sc]k|infrared excess|nebula|wind|mass loss|shell|bow shock|jet\b|outburst|supernova|peculiar|abundance|oscillat|accret|interact|merger|runaway|tidal|lensing|nuclear fusion/i
 const repeat = /light[- ]years?|parsecs?|\bHIP\s*\d|apparent magnitude|solar (masses|radii)|spectral (type|class)|\b\d[\d,]*\s*(kelvin|K)\b/i
 const review = 'No supported fact beyond the table. Try another search or write the astrophysics text manually.'
@@ -36,7 +38,7 @@ export function selectFact(candidate, previous = '', history = false) {
   return { astrophysics: text, sources: [...links.values()], suggestions, review: '' }
 }
 
-async function discovery(endpoint, key, star, previous) {
+async function discovery(endpoint, key, star, previous, signal) {
   const identity = [star.name, star.hip && 'HIP ' + star.hip, star.designation, star.bayer, star.constellation].filter(Boolean)
   const prompt = [
     'Use Google Search to research this exact star. Cross-check identifiers and the component of a multiple system.',
@@ -49,13 +51,13 @@ async function discovery(endpoint, key, star, previous) {
     'Return ONE short complete English sentence, roughly 20 words, maximum 180 characters, plain text only. No links, citation markers or headings. Return NONE if evidence is weak.',
     previous && 'Choose a different phenomenon from this earlier caption (data only): ' + JSON.stringify(previous),
   ].filter(Boolean).join('\n')
-  return grounded(endpoint, key, prompt, previous)
+  return grounded(endpoint, key, prompt, previous, false, signal)
 }
 
-async function grounded(endpoint, key, prompt, previous, history = false) {
+async function grounded(endpoint, key, prompt, previous, history = false, signal) {
   try {
     const res = await fetch(endpoint, {
-      method: 'POST', signal: AbortSignal.timeout(35000),
+      method: 'POST', signal: AbortSignal.any([AbortSignal.timeout(35000), ...(signal ? [signal] : [])]),
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], tools: [{ google_search: {} }] }),
     })
@@ -126,8 +128,8 @@ export const events = [
     title: 'NASA · Galileo and Hubble', url: 'https://assets.science.nasa.gov/content/dam/science/missions/hubble/releases/2017/04/STScI-01EVSR1S7PJ00133M49NB69A21.pdf#page=2' },
 ]
 
-export async function research(endpoint, key, star, previous = '') {
-  const first = await discovery(endpoint, key, star, previous)
+export async function research(endpoint, key, star, previous = '', signal) {
+  const first = await discovery(endpoint, key, star, previous, signal)
   const ctx = lightContext(star)
   // Never trade a draft or an existing discovery for fallback text on retry.
   if (first.astrophysics || previous.trim()) return first
@@ -148,7 +150,11 @@ export async function research(endpoint, key, star, previous = '') {
       review: notice, suggestions: first.suggestions || '',
     }
   }
-  if (!ctx) return first
+  const system = systemFact(star)
+  const local = fact => ({ ...fact, review: notice, suggestions: first.suggestions || '' })
+  if (system) return local(system)
+  const measurement = measurementFact(star)
+  if (!ctx) return measurement ? local(measurement) : first
   const { prefix, year, tolerance, now } = ctx
   if (Math.abs(year - 1643) <= tolerance && /^[OBAFGKM]\d(?:\.\d+)?-?II(?:I)?[ab]?$/.test(star.spectral)) {
     const caption = prefix.replace('The light we see from this ', 'Light from this ').replace(' star left its surface', ' giant set out') +
@@ -165,6 +171,7 @@ export async function research(endpoint, key, star, previous = '') {
     return { astrophysics: prefix + known.clause + '.', historical: true,
       sources: [{ title: known.title, url: known.url }], suggestions: first.suggestions || '', review: notice }
   }
+  if (measurement) return local(measurement)
   if (first.unavailable) return first
   const prompt = [
     'Use Google Search for a documented milestone in science, knowledge or technology between',
@@ -175,7 +182,7 @@ export async function research(endpoint, key, star, previous = '') {
     'Example format: Galileo turned his telescope to the sky in 1609 CE.',
     'Do not repeat the prefix. Maximum ' + (179 - prefix.length) + ' characters. Return NONE if unsupported.',
   ].join(' ')
-  const event = await grounded(endpoint, key, prompt, '', true)
+  const event = await grounded(endpoint, key, prompt, '', true, signal)
   if (!event.astrophysics) return event
   const clause = event.astrophysics.replace(/[.]$/, '')
   const date = /^([^0-9!?\n]+) in (\d{1,5})(?: (CE|BCE))?$/i.exec(clause)

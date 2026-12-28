@@ -43,3 +43,9 @@ Then set the Worker URL as the repo variable `API_URL` (Settings → Secrets and
 ## Credits
 
 Background: see `public/backgrounds/CREDITS.md`. Star name texts: IAU WGSN (CC BY).
+
+## Astrophysics fallbacks
+
+Live sourced discoveries take priority. For a new caption, the app also checks curated WGSN descriptions, individual references, planet records, historical comparisons and catalog measurements. Regenerating with an existing draft preserves it when live research fails. Select the sources above the card to check a caption before export.
+
+The offline planet snapshot in server/planet-orbits.json uses the NASA Exoplanet Archive [Planetary Systems Composite Parameters](https://exoplanetarchive.ipac.caltech.edu/docs/TAP/usingTAP.html) table. To refresh, select hostname, pl_name, pl_orbper, discoverymethod and pl_orbperlim from pscomppars, keep exact matches to catalog designations and sort by planet name. Orbital periods are in days. The [WGSN catalog](https://exopla.net/star-names/database/naked-eye-catalog/) gives luminosity in solar units and distance in light-years. Run `node --test server/research.test.js` to check offline coverage.
