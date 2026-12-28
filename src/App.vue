@@ -130,10 +130,21 @@ async function describe(body, id) {
 async function loadResearch(star, id, previous = '') {
   searching.value = true
   researchNotice.value = ''
+  // A successful HTTP response can still contain no supported discovery.
+  const fallback = !previous.trim() && (systemFact(star) || measurementFact(star))
+  if (fallback) {
+    astrophysics.value = fallback.astrophysics
+    researchInfo.value = fallback
+  }
   try {
     const data = await describe({ name: star.name, researchOnly: true, previous }, id)
     if (!data || id !== requestId) return
     if (!data.astrophysics || !data.sources?.length) {
+      if (fallback) {
+        researchInfo.value = { ...fallback, suggestions: data.suggestions || '' }
+        researchNotice.value = 'No sourced discovery found. Showing a catalog caption.'
+        return
+      }
       if (!astrophysics.value) researchInfo.value = data
       researchNotice.value = data.review || 'No new sourced fact found. Existing text preserved.'
       return
@@ -143,12 +154,7 @@ async function loadResearch(star, id, previous = '') {
     remember(star, 'research', data)
   } catch (error) {
     if (id !== requestId) return
-    const fallback = !previous.trim() && (systemFact(star) || measurementFact(star))
-    if (fallback) {
-      astrophysics.value = fallback.astrophysics
-      researchInfo.value = fallback
-      researchNotice.value = 'Search failed. Showing a catalog caption.'
-    } else researchNotice.value = error.message
+    researchNotice.value = fallback ? 'Search failed. Showing a catalog caption.' : error.message
   } finally {
     if (id === requestId) searching.value = false
   }
